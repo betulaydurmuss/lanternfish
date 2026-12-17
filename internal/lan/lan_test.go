@@ -473,3 +473,37 @@ func TestHostFindings(t *testing.T) {
 		t.Fatalf("%+v", svc[0])
 	}
 }
+
+func TestLimits(t *testing.T) {
+	l := newLab(t, "", func(o *Options) {
+		o.MaxHosts, o.MaxServices, o.MaxDevices, o.MaxLookups, o.MaxFindings, o.MaxSeconds = 2, 1, 1, 2, 1, 2
+	})
+	for i := range 4 {
+		src := "192.0.2." + string(rune('1'+i))
+		l.mdns(src, announce("h"+src[len(src)-1:], src, [3]string{"s", "_http._tcp", "80"}))
+		l.ssdp(src, "239.255.255.250", 1900, 1900, ssdp.NewNotify("upnp:rootdevice", "uuid:"+src+"::upnp:rootdevice", "", "", 0))
+		l.llmnrAsk(src, "name"+src)
+		l.tick(time.Second)
+	}
+	l.send("203.0.113.1", "192.0.2.1", 1900, 1900, 4, ssdp.NewResponse("upnp:rootdevice", "uuid:x", "", "", 0).Marshal())
+	l.send("203.0.113.2", "192.0.2.1", 1900, 1900, 4, ssdp.NewResponse("upnp:rootdevice", "uuid:x", "", "", 0).Marshal())
+	s := l.a.Summary()
+	if s.Hosts != 2 || s.Services != 1 || s.Devices != 1 || s.Lookups != 2 || s.Dropped == 0 {
+		t.Fatalf("%+v", s)
+	}
+	if n := len(l.a.Findings()); n != 1 {
+		t.Fatal(n)
+	}
+	if act := l.a.Activity(); len(act.MDNS) != 5 {
+		t.Fatalf("%+v", act)
+	}
+	// Long captures fold into at most 120 steps.
+	long := newLab(t, "")
+	for range 3 {
+		long.llmnrAsk("192.0.2.5", "x")
+		long.tick(2 * time.Hour)
+	}
+	if act := long.a.Activity(); len(act.LLMNR) > 120 || act.Step != 121 || act.LLMNR[0] != 1 {
+		t.Fatalf("%d %v", len(act.LLMNR), act.Step)
+	}
+}
