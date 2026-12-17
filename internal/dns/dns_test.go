@@ -118,3 +118,68 @@ func TestBadMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestLabels(t *testing.T) {
+	raw := header(0, 1)
+	raw = append(raw, 16)
+	raw = append(raw, "Living Room.TV\\\x01"...)
+	raw = append(raw, 5, '_', 'h', 't', 't', 'p', 4, '_', 't', 'c', 'p', 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 192, 0, 2, 9)
+	got, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := got.Answers[0].Name
+	if name != `Living Room\.TV\\\001._http._tcp.local` {
+		t.Fatal(name)
+	}
+	ls := Labels(name)
+	if len(ls) != 4 || ls[0] != "Living Room.TV\\\x01" {
+		t.Fatalf("%q", ls)
+	}
+	again, err := Parse(got.Marshal())
+	if err != nil || again.Answers[0].Name != name {
+		t.Fatal(again, err)
+	}
+	if Labels("") != nil || len(Labels("a.")) != 2 || Labels(`x\999`)[0] != "x999" || Labels(`end\`)[0] != "end\\" {
+		t.Fatal("edge labels")
+	}
+	inst, svc, dom, ok := Service(name)
+	if !ok || inst != "Living Room.TV\\\x01" || svc != "_http._tcp" || dom != "local" {
+		t.Fatal(inst, svc, dom, ok)
+	}
+	long := strings.Repeat("b", 80) + ".local"
+	if p, err := Parse((Message{Questions: []Question{{Name: long, Type: TypeA}}}).Marshal()); err != nil || len(Labels(p.Questions[0].Name)[0]) != 63 {
+		t.Fatal(p, err)
+	}
+}
+
+func TestNames(t *testing.T) {
+	if Canonical("Printer.Local.") != "printer.local" || Host("Printer.local") != "printer" || Host("WPAD") != "wpad" {
+		t.Fatal("canonical")
+	}
+	for name, want := range map[string][3]string{
+		"Office Printer._ipp._tcp.local.": {"Office Printer", "_ipp._tcp", "local"},
+		"_ipp._tcp.local":                 {"", "_ipp._tcp", "local"},
+		"_printer._sub._http._tcp.local":  {"_printer._sub", "_http._tcp", "local"},
+		"nas._smb._tcp.example.org":       {"nas", "_smb._tcp", "example.org"},
+	} {
+		i, s, d, ok := Service(name)
+		if !ok || [3]string{i, s, d} != want {
+			t.Errorf("%s: %q %q %q", name, i, s, d)
+		}
+	}
+	if _, _, _, ok := Service("printer.local"); ok {
+		t.Fatal("host name is no service")
+	}
+	if TypeSRV.String() != "SRV" || Type(99).String() != "TYPE99" {
+		t.Fatal("type names")
+	}
+}
+
+func TestLongText(t *testing.T) {
+	r := Record{Name: "t.local", Type: TypeTXT, Text: []string{strings.Repeat("k", 300)}}
+	m, err := Parse((Message{Answers: []Record{r}}).Marshal())
+	if err != nil || len(m.Answers[0].Text[0]) != 255 {
+		t.Fatal(err)
+	}
+}
