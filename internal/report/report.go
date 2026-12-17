@@ -347,6 +347,90 @@ func Lookups(w io.Writer, ls []lan.Lookup, format string) error {
 	return rows(w, format, ls, lookupHead, lookupRows(ls))
 }
 
+// Host writes one host in full: what it is, what it offers, what it asked
+// and answered, and its findings.
+func Host(w io.Writer, d lan.HostDetail, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	if format == JSON {
+		return writeJSON(w, d)
+	}
+	md := format == Markdown
+	var b strings.Builder
+	head := func(s string) {
+		if md {
+			fmt.Fprintf(&b, "\n## %s\n\n", s)
+		} else {
+			fmt.Fprintf(&b, "\n%s\n", strings.ToUpper(s))
+		}
+	}
+	title := d.Addr
+	if d.Label != d.Addr {
+		title = d.Label + " " + d.Addr
+	}
+	if md {
+		fmt.Fprintf(&b, "# Host %s\n\n", mdEscape(title))
+	} else {
+		fmt.Fprintf(&b, "host %s\n\n", title)
+	}
+	where := "on the link"
+	if !d.Local {
+		where = "outside the network"
+	}
+	settings := [][]string{
+		{"kind", d.Kind},
+		{"where", where},
+		{"MAC", orDash(strings.Join(d.MACs, ", "))},
+		{"names", orDash(strings.Join(d.Names, ", "))},
+		{"system", orDash(d.HInfo)},
+		{"sent", fmt.Sprintf("%d mDNS, %d LLMNR, %d SSDP (%s)", d.MDNS, d.LLMNR, d.SSDP, lan.Size(d.Bytes))},
+		{"asked", fmt.Sprint(d.Asks)},
+		{"answered", fmt.Sprint(d.Answers)},
+		{"searched for", orDash(strings.Join(d.Searches, ", "))},
+		{"heard", clockTime(d.First) + " to " + clockTime(d.Last)},
+	}
+	if err := table(&b, md, []string{"setting", "value"}, settings); err != nil {
+		return err
+	}
+	if len(d.Services) > 0 {
+		head("Services")
+		if err := table(&b, md, serviceHead, serviceRows(d.Services)); err != nil {
+			return err
+		}
+	}
+	if len(d.Devices) > 0 {
+		head("UPnP devices")
+		if err := table(&b, md, deviceHead, deviceRows(d.Devices)); err != nil {
+			return err
+		}
+	}
+	if len(d.Asked) > 0 {
+		head("Names it looked up")
+		if err := table(&b, md, lookupHead, lookupRows(d.Asked)); err != nil {
+			return err
+		}
+	}
+	if len(d.Answered) > 0 {
+		head("Lookups it answered")
+		if err := table(&b, md, lookupHead, lookupRows(d.Answered)); err != nil {
+			return err
+		}
+	}
+	head("Findings")
+	if len(d.Findings) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, f := range d.Findings {
+		if md {
+			fmt.Fprintf(&b, "- **%s** %s: %s\n", f.Level, mdEscape(f.Title), mdEscape(f.Detail))
+		} else {
+			fmt.Fprintf(&b, "%-4s  %s: %s\n", f.Level, f.Code, f.Detail)
+		}
+	}
+	return flush(w, &b, nil)
+}
+
 func orDash(s string) string {
 	if s == "" {
 		return "-"
