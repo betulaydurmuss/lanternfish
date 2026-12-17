@@ -2,8 +2,10 @@ package dns
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +66,55 @@ func TestCompression(t *testing.T) {
 	}
 	if m.Questions[0].Name != "printer.local" || m.Answers[0].Name != "printer.local" || m.Answers[0].Target != "web.local" {
 		t.Fatalf("%+v", m)
+	}
+}
+
+func TestBadMessages(t *testing.T) {
+	loop := append(header(1), 0xc0, 12, 0, 1, 0, 1)
+	label := append(header(1), 0x40, 0, 0, 1, 0, 1)
+	long := header(1)
+	for range 5 {
+		long = append(long, 63)
+		long = append(long, strings.Repeat("a", 63)...)
+	}
+	long = append(long, 0, 0, 1, 0, 1)
+	cutLabel := append(header(1), 9, 'a')
+	cutPtr := append(header(1), 0xc0)
+	noType := append(header(1), 0, 0)
+	noClass := append(header(1), 0, 0, 1)
+	cutRec := append(header(0, 1), 0, 0, 1, 0, 1)
+	cutData := append(header(0, 1), 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 192, 0)
+	badA := append(header(0, 1), 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 3, 192, 0, 2)
+	badSRV := append(header(0, 1), 0, 0, 33, 0, 1, 0, 0, 0, 1, 0, 3, 0, 0, 0)
+	badSRVName := append(header(0, 1), 0, 0, 33, 0, 1, 0, 0, 0, 1, 0, 7, 0, 0, 0, 0, 0, 80, 9)
+	badPTR := append(header(0, 1), 0, 0, 12, 0, 1, 0, 0, 0, 1, 0, 1, 5)
+	badTXT := append(header(0, 1), 0, 0, 16, 0, 1, 0, 0, 0, 1, 0, 2, 5, 'a')
+	many := header(300, 300)
+	for name, c := range map[string]struct {
+		b    []byte
+		want error
+	}{
+		"empty":        {nil, ErrShort},
+		"loop":         {loop, ErrName},
+		"label type":   {label, ErrName},
+		"long":         {long, ErrName},
+		"cut label":    {cutLabel, ErrShort},
+		"cut pointer":  {cutPtr, ErrShort},
+		"no type":      {noType, ErrShort},
+		"no class":     {noClass, ErrShort},
+		"cut record":   {cutRec, ErrShort},
+		"cut data":     {cutData, ErrShort},
+		"bad A":        {badA, nil},
+		"bad SRV":      {badSRV, ErrShort},
+		"bad SRV name": {badSRVName, ErrShort},
+		"bad PTR":      {badPTR, ErrShort},
+		"bad TXT":      {badTXT, ErrShort},
+		"many":         {many, ErrCount},
+		"cut question": {header(2), ErrShort},
+	} {
+		_, err := Parse(c.b)
+		if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
