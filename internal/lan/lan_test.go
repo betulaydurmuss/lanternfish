@@ -298,3 +298,37 @@ func TestWPAD(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestConflictAndHijack(t *testing.T) {
+	run := func(pol string) []Finding {
+		l := newLab(t, pol)
+		l.mdns("192.0.2.11", announce("storage", "192.0.2.11"))
+		l.tick(time.Minute)
+		l.mdns("192.0.2.66", announce("Storage", "192.0.2.66"))
+		// A sleep proxy answering for the NAS with the NAS's own address
+		// is no conflict.
+		l.mdns("192.0.2.2", announce("storage", "192.0.2.11"))
+		// A probe proposes a name.
+		l.mdns("192.0.2.30", dns.Message{Questions: []dns.Question{{Name: "cam-lobby.local", Type: dns.TypeANY}},
+			Authority: []dns.Record{{Name: "cam-lobby.local", Type: dns.TypeA, TTL: 120, Addr: a4("192.0.2.30")}}})
+		return l.a.Findings()
+	}
+	fs := run("")
+	f := find(t, fs, "name-conflict", "storage")
+	if f.Kind != KindName || f.Label != "storage.local" || !slices.Equal(f.Hosts, []string{"192.0.2.11", "192.0.2.66"}) ||
+		f.Detail != "192.0.2.11 says 192.0.2.11, as does 192.0.2.2; 192.0.2.66 says 192.0.2.66" || f.Count != 3 || !f.First.Equal(t0) {
+		t.Fatalf("%+v", f)
+	}
+	if c := codes(fs); len(c) != 1 {
+		t.Fatal(c)
+	}
+	fs = run("network 192.0.2.0/24\nhost storage 192.0.2.11\nhost cam-lobby 192.0.2.31")
+	h := find(t, fs, "name-hijack", "192.0.2.66")
+	if h.Detail != "claimed storage as 192.0.2.66; the policy gives it to 192.0.2.11" {
+		t.Fatalf("%+v", h)
+	}
+	find(t, fs, "name-hijack", "192.0.2.30")
+	if c := codes(fs); c["name-hijack"] != 2 || c["name-conflict"] != 1 {
+		t.Fatal(c)
+	}
+}
