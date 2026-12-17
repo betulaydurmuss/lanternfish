@@ -223,3 +223,78 @@ func TestEmpty(t *testing.T) {
 		t.Fatal("dns is not ours")
 	}
 }
+
+func TestPoisoner(t *testing.T) {
+	l := newLab(t, "")
+	for _, n := range []string{"fileserv", "intranet", "printr"} {
+		l.llmnrAsk("192.0.2.20", n)
+		l.tick(10 * time.Millisecond)
+		l.llmnrAnswer("192.0.2.66", "192.0.2.20", n, "192.0.2.66")
+		l.tick(time.Second)
+	}
+	l.llmnrAsk("192.0.2.21", "intranet")
+	l.llmnrAnswer("192.0.2.66", "192.0.2.21", "intranet", "192.0.2.66")
+	// A name nobody answers.
+	l.llmnrAsk("192.0.2.21", "nas-old")
+
+	fs := l.a.Findings()
+	f := find(t, fs, "name-poisoner", "192.0.2.66")
+	if f.Level != Bad || f.Count != 4 || !slices.Equal(f.Hosts, []string{"192.0.2.20", "192.0.2.21"}) ||
+		f.Detail != "answered LLMNR lookups for 3 names (fileserv, intranet, printr) asked by 192.0.2.20, 192.0.2.21" {
+		t.Fatalf("%+v", f)
+	}
+	in := find(t, fs, "llmnr-in-use", "llmnr")
+	if in.Detail != "2 hosts looked up 4 names with LLMNR" || in.Count != 9 {
+		t.Fatalf("%+v", in)
+	}
+	if c := codes(fs); len(c) != 2 {
+		t.Fatal(c)
+	}
+	ls := l.a.Lookups()
+	if len(ls) != 4 || ls[0].Name != "intranet" || ls[0].Level != Bad || ls[0].Queries != 2 || ls[3].Name != "nas-old" || len(ls[3].Answers) != 0 {
+		t.Fatalf("%+v", ls)
+	}
+	if s := l.a.Summary(); s.Lookups != 4 || s.Answered != 3 || s.Bad != 1 || s.Info != 1 {
+		t.Fatalf("%+v", s)
+	}
+	for _, h := range l.a.Hosts() {
+		// The victims are marked only for using LLMNR.
+		want := Info
+		if h.Addr == "192.0.2.66" {
+			want = Bad
+		}
+		if h.Level != want {
+			t.Errorf("%s: %q", h.Addr, h.Level)
+		}
+	}
+	d, ok := l.a.Host(a4("192.0.2.20"))
+	if !ok || len(d.Asked) != 3 || len(d.Answered) != 0 || len(d.Findings) != 2 || d.Findings[0].Code != "name-poisoner" || d.Findings[1].Code != "llmnr-in-use" {
+		t.Fatalf("%+v", d)
+	}
+	atk, _ := l.a.Host(a4("192.0.2.66"))
+	if len(atk.Answered) != 3 || atk.Kind != "device" || atk.Answers != 4 || atk.Label != "192.0.2.66" || len(atk.Names) != 0 {
+		t.Fatalf("%+v", atk)
+	}
+}
+
+func TestWPAD(t *testing.T) {
+	run := func(pol string) []Finding {
+		l := newLab(t, pol)
+		l.llmnrAsk("192.0.2.21", "wpad")
+		l.tick(time.Second)
+		l.llmnrAsk("192.0.2.21", "WPAD")
+		l.llmnrAnswer("192.0.2.5", "192.0.2.21", "wpad", "192.0.2.5")
+		return l.a.Findings()
+	}
+	fs := run("")
+	if f := find(t, fs, "wpad-answered", "192.0.2.5"); f.Detail != "answered the LLMNR wpad lookup of 192.0.2.21 with 192.0.2.5" {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "wpad-lookup", "192.0.2.21"); f.Level != Warn || f.Detail != "looked up wpad 2 times with LLMNR" {
+		t.Fatalf("%+v", f)
+	}
+	fs = run("host wpad 192.0.2.5\nllmnr on")
+	if c := codes(fs); c["wpad-answered"] != 0 || c["wpad-lookup"] != 1 || c["llmnr-in-use"] != 0 || len(c) != 1 {
+		t.Fatal(c)
+	}
+}
