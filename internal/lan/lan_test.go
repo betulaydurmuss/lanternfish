@@ -332,3 +332,49 @@ func TestConflictAndHijack(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestReflection(t *testing.T) {
+	l := newLab(t, "")
+	l.ssdp("192.0.2.1", "239.255.255.250", 1900, 1900, ssdp.NewNotify("upnp:rootdevice", gwUSN+"::upnp:rootdevice", "http://192.0.2.1:5000/igd.xml", "Linux/4.4 UPnP/1.0 MiniUPnPd/2.3", 1800))
+	// A local control point asks the router directly: fine.
+	l.ssdp("192.0.2.20", "192.0.2.1", 50000, 1900, ssdp.NewSearch("ssdp:all", 1))
+	l.ssdp("192.0.2.1", "192.0.2.20", 1900, 50000, ssdp.NewResponse("upnp:rootdevice", gwUSN+"::upnp:rootdevice", "http://192.0.2.1:5000/igd.xml", "Linux/4.4 UPnP/1.0 MiniUPnPd/2.3", 1800))
+	// Someone outside asks, and the router answers with several messages.
+	search := ssdp.NewSearch("ssdp:all", 1)
+	l.ssdp("203.0.113.50", "192.0.2.1", 40000, 1900, search)
+	for _, st := range []string{"upnp:rootdevice", "urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:service:WANIPConnection:1"} {
+		l.tick(10 * time.Millisecond)
+		l.ssdp("192.0.2.1", "203.0.113.50", 1900, 40000, ssdp.NewResponse(st, gwUSN+"::"+st, "http://192.0.2.1:5000/igd.xml", "Linux/4.4 UPnP/1.0 MiniUPnPd/2.3", 1800))
+	}
+	// And mDNS: a unicast query from outside to 5353, answered.
+	l.send("198.51.100.9", "192.0.2.11", 41000, 5353, 50, (dns.Message{Questions: []dns.Question{{Name: dns.Browse, Type: dns.TypePTR}}}).Marshal())
+	l.send("192.0.2.11", "198.51.100.9", 5353, 41000, 255, announce("storage", "192.0.2.11", [3]string{"storage", "_smb._tcp", "445"}).Marshal())
+
+	fs := l.a.Findings()
+	r := find(t, fs, "reflection", "192.0.2.1")
+	if r.Count != 3 || !slices.Equal(r.Hosts, []string{"203.0.113.50"}) || !strings.Contains(r.Detail, "sent 3 messages of SSDP answers to 203.0.113.50 outside the network") ||
+		!strings.Contains(r.Detail, "times as much)") {
+		t.Fatalf("%+v", r)
+	}
+	if m := find(t, fs, "reflection", "192.0.2.11"); !strings.Contains(m.Detail, "of MDNS answers to 198.51.100.9") {
+		t.Fatalf("%+v", m)
+	}
+	g := find(t, fs, "upnp-gateway", gwUSN[5:])
+	if g.Label != "InternetGatewayDevice on 192.0.2.1" || g.Level != Info {
+		t.Fatalf("%+v", g)
+	}
+	if c := codes(fs); c["reflection"] != 2 || len(c) != 2 {
+		t.Fatal(c)
+	}
+	// With a policy that calls 203.0.113.0/24 local, the outside asker is
+	// on the network after all.
+	p := newLab(t, "network 192.0.2.0/24 203.0.113.0/24")
+	p.ssdp("203.0.113.50", "192.0.2.1", 40000, 1900, search)
+	p.ssdp("192.0.2.1", "203.0.113.50", 1900, 40000, ssdp.NewResponse("upnp:rootdevice", gwUSN+"::upnp:rootdevice", "", "", 0))
+	if c := codes(p.a.Findings()); c["reflection"] != 0 {
+		t.Fatal(c)
+	}
+	if n := p.a.Summary().Networks; len(n) != 2 {
+		t.Fatal(n)
+	}
+}
