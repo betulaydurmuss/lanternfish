@@ -408,3 +408,68 @@ func TestDeviceFindings(t *testing.T) {
 		t.Fatalf("%+v", hosts)
 	}
 }
+
+func TestHostFindings(t *testing.T) {
+	l := newLab(t, "llmnr off\ndeny-service _ssh._tcp", func(o *Options) { o.SearchBurst = 5; o.SearchWindow = 2 * time.Second })
+	// A scanner: five searches within two seconds.
+	for range 6 {
+		l.ssdp("192.0.2.30", "239.255.255.250", 50001, 1900, ssdp.NewSearch("ssdp:all", 1))
+		l.tick(300 * time.Millisecond)
+	}
+	// An answer to the group that came through a router.
+	l.send("192.0.2.70", "224.0.0.251", 5353, 5353, 63, announce("relay", "192.0.2.70").Marshal())
+	// Services the policy denies, and remote access it does not mention.
+	l.mdns("192.0.2.20", announce("Alexs-Laptop", "192.0.2.20", [3]string{"alexs-laptop", "_ssh._tcp", "22"}, [3]string{"Alex’s Screen", "_rfb._tcp", "5900"}))
+	l.llmnrAsk("192.0.2.21", "printr")
+	// Garbage on each port.
+	l.send("192.0.2.99", "224.0.0.251", 5353, 5353, 255, []byte{1, 2})
+	l.send("192.0.2.99", "224.0.0.252", 5355, 5355, 1, []byte{1})
+	l.send("192.0.2.99", "239.255.255.250", 1900, 1900, 4, []byte("GET / HTTP/1.1\r\n\r\n"))
+
+	fs := l.a.Findings()
+	if f := find(t, fs, "search-flood", "192.0.2.30"); f.Detail != "sent 5 searches within 2s, looking for ssdp:all" || f.Count != 6 || !f.First.Equal(t0) {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "mdns-ttl", "192.0.2.70"); f.Detail != "sent 1 answer to the group with a hop limit of 63" {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "denied-service", "alexs-laptop._ssh._tcp.local"); f.Kind != KindService || f.Detail != "alexs-laptop on Alexs-Laptop advertises _ssh._tcp, which the policy denies" {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "remote-access", "Alex’s Screen._rfb._tcp.local"); f.Detail != "Alex’s Screen on Alexs-Laptop offers VNC on port 5900" {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "llmnr-forbidden", "192.0.2.21"); f.Detail != "sent 1 LLMNR message although the policy turns LLMNR off" {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "owner-names", "names"); f.Detail != "1 name: Alexs-Laptop" || !slices.Equal(f.Hosts, []string{"192.0.2.20"}) {
+		t.Fatalf("%+v", f)
+	}
+	if f := find(t, fs, "malformed", "malformed"); f.Detail != "1 MDNS, 1 LLMNR, 1 SSDP" || !slices.Equal(f.Hosts, []string{"192.0.2.99"}) || f.Count != 3 {
+		t.Fatalf("%+v", f)
+	}
+	if c := codes(fs); len(c) != 7 || c["llmnr-in-use"] != 0 {
+		t.Fatal(c)
+	}
+	for i := 1; i < len(fs); i++ {
+		if Rank(fs[i].Level) > Rank(fs[i-1].Level) {
+			t.Fatal("findings out of order")
+		}
+	}
+	hosts := l.a.Hosts()
+	for _, h := range hosts {
+		if h.Addr == "192.0.2.20" && (h.Level != Warn || h.Kind != "computer") {
+			t.Fatalf("%+v", h)
+		}
+		if h.Addr == "192.0.2.21" && h.Kind != "computer" {
+			t.Fatalf("%+v", h)
+		}
+	}
+	if s := l.a.Summary(); s.Malformed != 3 {
+		t.Fatalf("%+v", s)
+	}
+	svc := l.a.Services()
+	if svc[0].Type != "_rfb._tcp" || svc[0].Level != Warn {
+		t.Fatalf("%+v", svc[0])
+	}
+}
