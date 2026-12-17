@@ -552,3 +552,26 @@ func TestLearn(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestFormatting(t *testing.T) {
+	if Size(12) != "12 B" || Size(2048) != "2.0 KB" || Size(3<<20) != "3.0 MB" {
+		t.Fatal(Size(2048))
+	}
+	if plural(2, "entry") != "2 entries" || plural(1, "entry") != "1 entry" || plural(3, "match") != "3 matches" {
+		t.Fatal(plural(2, "entry"))
+	}
+	if list([]string{"a", "b", "c"}, 2) != "a, b and 1 more" || or("", "x") != "x" {
+		t.Fatal("list")
+	}
+	if Rank("other") != 0 || CheckFor("reflection").Level != Bad {
+		t.Fatal("rank")
+	}
+	for _, c := range Checks {
+		if c.Why == "" || c.Fix == "" || c.Title == "" {
+			t.Errorf("%s is incomplete", c.Code)
+		}
+	}
+	if byAddr("b", "a") <= 0 {
+		t.Fatal("byAddr")
+	}
+}
