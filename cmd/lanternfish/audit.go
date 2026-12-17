@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/betulaydurmuss/lanternfish/internal/capture"
+	"github.com/betulaydurmuss/lanternfish/internal/demo"
 	"github.com/betulaydurmuss/lanternfish/internal/lan"
 	"github.com/betulaydurmuss/lanternfish/internal/policy"
 	"github.com/betulaydurmuss/lanternfish/internal/report"
@@ -24,6 +25,8 @@ func init() {
 	register(command{"services", "list the DNS-SD services advertised with multicast DNS", servicesCmd})
 	register(command{"devices", "list the UPnP devices that announced themselves with SSDP", devicesCmd})
 	register(command{"names", "list the names looked up with LLMNR and mDNS, and who answered", namesCmd})
+	register(command{"learn", "write a policy from a capture of a healthy network", learnCmd})
+	register(command{"policy", "check a policy file or print an example", policyCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -214,6 +217,68 @@ func hostCmd(args []string, stdout, stderr io.Writer) error {
 		return errors.New("no discovery traffic from that address; run hosts to list them")
 	}
 	return report.Host(stdout, d, *format)
+}
+
+func learnCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("learn", stderr, "capture.pcap[ng]...")
+	out := fs.String("o", "", "write the policy to this file instead of standard output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := files(fs); err != nil {
+		return err
+	}
+	names, err := expand(fs.Args())
+	if err != nil {
+		return err
+	}
+	c, err := load(context.Background(), names, lan.DefaultOptions(), os.Stdin)
+	if err != nil {
+		return err
+	}
+	d := c.Learn()
+	for _, s := range d.Skipped {
+		fmt.Fprintf(stderr, "lanternfish: left out %s: %s\n", s.Subject, s.Reason)
+	}
+	p := d.Policy
+	if len(p.Hosts) == 0 && len(p.Networks) == 0 {
+		return errors.New("no host claimed a name in this capture: nothing to learn")
+	}
+	comment := "Learned by lanternfish from " + c.Info().Name + ".\nIt lists every name one host claimed: check each one before you trust it."
+	if *out == "" {
+		return policy.Format(stdout, p, comment)
+	}
+	var b strings.Builder
+	if err := policy.Format(&b, p, comment); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "wrote a policy with %s and %s to %s\n", count(len(p.Networks), "network"), count(len(p.Hosts), "host"), *out)
+	return err
+}
+
+func policyCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("policy", stderr, "")
+	check := fs.String("check", "", "check a policy file and print it as lanternfish reads it")
+	example := fs.Bool("example", false, "print the policy of the demo capture as an example")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	switch {
+	case *check != "":
+		p, err := loadPolicy(*check)
+		if err != nil {
+			return err
+		}
+		return policy.Format(stdout, p, fmt.Sprintf("%s: %s, %s, %s denied.", p.Source, count(len(p.Networks), "network"), count(len(p.Hosts), "host"), count(len(p.Deny), "service")))
+	case *example:
+		_, err := io.WriteString(stdout, demo.Policy)
+		return err
+	}
+	fs.Usage()
+	return errUsage
 }
 
 // count writes n with its noun, plural when n is not one.
