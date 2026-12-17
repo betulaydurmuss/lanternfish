@@ -1,6 +1,7 @@
 package lan
 
 import (
+	"bytes"
 	"net/netip"
 	"slices"
 	"strings"
@@ -505,5 +506,49 @@ func TestLimits(t *testing.T) {
 	}
 	if act := long.a.Activity(); len(act.LLMNR) > 120 || act.Step != 121 || act.LLMNR[0] != 1 {
 		t.Fatalf("%d %v", len(act.LLMNR), act.Step)
+	}
+}
+
+func TestLearn(t *testing.T) {
+	l := newLab(t, "")
+	l.mdns("192.0.2.10", announce("office-printer", "192.0.2.10"))
+	l.mdns("192.0.2.11", announce("storage", "192.0.2.11"))
+	l.mdns("192.0.2.66", announce("storage", "192.0.2.66"))
+	l.mdns("192.0.2.70", announce("Odd Name", "192.0.2.70"))
+	l.send("192.0.2.71", "224.0.0.251", 5353, 5353, 64, announce("relay", "192.0.2.71").Marshal())
+	l.send("198.51.100.4", "192.0.2.10", 5353, 5353, 255, announce("visitor", "198.51.100.4").Marshal())
+	l.llmnrAsk("192.0.2.21", "wpad")
+	l.llmnrAnswer("192.0.2.66", "192.0.2.21", "wpad", "192.0.2.66")
+	d := l.a.Learn()
+	if len(d.Policy.Hosts) != 1 || d.Policy.Hosts[0].Name != "office-printer" || d.Policy.LLMNR != "" || len(d.Policy.Networks) != 1 {
+		t.Fatalf("%+v", d.Policy)
+	}
+	reasons := map[string]string{}
+	for _, s := range d.Skipped {
+		reasons[s.Subject] = s.Reason
+	}
+	for subject, want := range map[string]string{
+		"storage":  "claimed by more than one host",
+		"wpad":     "never learned",
+		"odd name": "not a name",
+		"relay":    "has findings against it",
+		"visitor":  "outside the network",
+		"llmnr":    "1 host used LLMNR",
+	} {
+		if !strings.Contains(reasons[subject], want) {
+			t.Errorf("%s: %q", subject, reasons[subject])
+		}
+	}
+	var b bytes.Buffer
+	if err := policy.Format(&b, d.Policy, "learned"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.Load(&b, "learned"); err != nil {
+		t.Fatal(err)
+	}
+	quiet := newLab(t, "")
+	quiet.mdns("192.0.2.10", announce("office-printer", "192.0.2.10"))
+	if d := quiet.a.Learn(); d.Policy.LLMNR != "off" || len(d.Skipped) != 0 {
+		t.Fatalf("%+v", d)
 	}
 }
