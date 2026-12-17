@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="96" viewBox="0 0 500 96">
+  <g fill="none" stroke="#f5f3ee" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 14h24M44 14v8"/>
+    <path d="M27 36c0-7.5 7.6-13 17-13s17 5.5 17 13v28c0 7.5-7.6 13-17 13s-17-5.5-17-13z"/>
+    <path d="M36 84h16"/>
+  </g>
+  <circle cx="44" cy="50" r="8" fill="#d39b18"/>
+  <text x="84" y="60" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="44" font-weight="600" letter-spacing="-0.5" fill="#f5f3ee">lanternfish</text>
+  <text x="86" y="84" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14" letter-spacing="0.3" fill="#a8a49b">what the network says about itself, and who answers for it</text>
+</svg>
