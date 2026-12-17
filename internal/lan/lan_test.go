@@ -1,0 +1,225 @@
+package lan
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/betulaydurmuss/lanternfish/internal/dns"
+	"github.com/betulaydurmuss/lanternfish/internal/packet"
+	"github.com/betulaydurmuss/lanternfish/internal/policy"
+	"github.com/betulaydurmuss/lanternfish/internal/ssdp"
+)
+
+var t0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+// lab is a small network that sends datagrams into an auditor.
+type lab struct {
+	a   *Auditor
+	now time.Time
+}
+
+func newLab(t testing.TB, pol string, tune ...func(*Options)) *lab {
+	t.Helper()
+	opt := DefaultOptions()
+	if pol != "" {
+		p, err := policy.Load(strings.NewReader(pol), "test.policy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt.Policy = p
+	}
+	for _, f := range tune {
+		f(&opt)
+	}
+	if err := opt.Check(); err != nil {
+		t.Fatal(err)
+	}
+	return &lab{a: New(opt), now: t0}
+}
+
+func (l *lab) tick(d time.Duration) { l.now = l.now.Add(d) }
+
+func (l *lab) send(src, dst string, sport, dport uint16, ttl uint8, payload []byte) {
+	s, d := netip.MustParseAddr(src), netip.MustParseAddr(dst)
+	l.a.Add(packet.Packet{Src: s, Dst: d, SrcPort: sport, DstPort: dport, TTL: ttl, Payload: payload, Len: len(payload),
+		MAC: packet.MACOf(s), HasMAC: true}, l.now)
+}
+
+func (l *lab) mdns(src string, m dns.Message) {
+	l.send(src, "224.0.0.251", 5353, 5353, 255, m.Marshal())
+}
+
+func a4(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+func announce(host, addr string, services ...[3]string) dns.Message {
+	m := dns.Message{Flags: dns.FlagResponse | dns.FlagAuthoritative}
+	name := host + ".local"
+	for _, s := range services {
+		full := s[0] + "." + s[1] + ".local"
+		m.Answers = append(m.Answers,
+			dns.Record{Name: s[1] + ".local", Type: dns.TypePTR, TTL: 4500, Target: full},
+			dns.Record{Name: full, Type: dns.TypeSRV, TTL: 120, Port: port(s[2]), Target: name},
+			dns.Record{Name: full, Type: dns.TypeTXT, TTL: 4500, Text: []string{"txtvers=1"}},
+			dns.Record{Name: dns.Browse, Type: dns.TypePTR, TTL: 4500, Target: s[1] + ".local"})
+	}
+	m.Additional = append(m.Additional, dns.Record{Name: name, Type: dns.TypeA, Flush: true, TTL: 120, Addr: a4(addr)})
+	return m
+}
+
+func port(s string) uint16 {
+	n := 0
+	for _, c := range s {
+		n = n*10 + int(c-'0')
+	}
+	return uint16(n) //nolint:gosec // test ports are small
+}
+
+func (l *lab) llmnrAsk(src, name string) {
+	q := dns.Message{ID: 1, Questions: []dns.Question{{Name: name, Type: dns.TypeA}}}
+	l.send(src, "224.0.0.252", 50000, 5355, 1, q.Marshal())
+}
+
+func (l *lab) llmnrAnswer(src, dst, name, addr string) {
+	m := dns.Message{ID: 1, Flags: dns.FlagResponse, Questions: []dns.Question{{Name: name, Type: dns.TypeA}},
+		Answers: []dns.Record{{Name: name, Type: dns.TypeA, TTL: 30, Addr: a4(addr)}}}
+	l.send(src, dst, 5355, 50000, 64, m.Marshal())
+}
+
+func (l *lab) ssdp(src, dst string, sport, dport uint16, m ssdp.Message) {
+	l.send(src, dst, sport, dport, 4, m.Marshal())
+}
+
+const (
+	gwUSN  = "uuid:00000000-0000-0000-0000-000000000001"
+	nasUSN = "uuid:00000000-0000-0000-0000-000000000011"
+)
+
+func codes(fs []Finding) map[string]int {
+	out := map[string]int{}
+	for _, f := range fs {
+		out[f.Code]++
+	}
+	return out
+}
+
+func find(t testing.TB, fs []Finding, code, subject string) Finding {
+	t.Helper()
+	for _, f := range fs {
+		if f.Code == code && (subject == "" || f.Subject == subject) {
+			return f
+		}
+	}
+	t.Fatalf("no %s finding about %q in %+v", code, subject, fs)
+	return Finding{}
+}
+
+func TestOptionsCheck(t *testing.T) {
+	for _, f := range []func(*Options){
+		func(o *Options) { o.PoisonNames = 1 },
+		func(o *Options) { o.SearchBurst = 1 },
+		func(o *Options) { o.SearchWindow = 0 },
+		func(o *Options) { o.MaxSeconds = 0 },
+	} {
+		o := DefaultOptions()
+		f(&o)
+		if o.Check() == nil {
+			t.Errorf("%+v passed", o)
+		}
+	}
+}
+
+func TestMap(t *testing.T) {
+	l := newLab(t, "")
+	pr := announce("office-printer", "192.0.2.10", [3]string{"Office Printer", "_ipp._tcp", "631"}, [3]string{"Office Printer", "_http._tcp", "80"})
+	pr.Authority = []dns.Record{{Name: "office-printer.local", Type: dns.TypeHINFO, TTL: 120, Text: []string{"ARM", "Linux"}}}
+	l.mdns("192.0.2.10", pr)
+	l.tick(3 * time.Second)
+	l.mdns("192.0.2.11", announce("storage", "192.0.2.11", [3]string{"storage", "_smb._tcp", "445"}))
+	l.ssdp("192.0.2.11", "239.255.255.250", 1900, 1900,
+		ssdp.NewNotify("urn:schemas-upnp-org:device:MediaServer:1", nasUSN+"::urn:schemas-upnp-org:device:MediaServer:1", "http://192.0.2.11:8200/rootDesc.xml", "Linux/5.10 UPnP/1.0 MiniDLNA/1.3.0", 1800))
+	l.ssdp("192.0.2.11", "239.255.255.250", 1900, 1900,
+		ssdp.NewNotify("urn:schemas-upnp-org:service:ContentDirectory:1", nasUSN+"::urn:schemas-upnp-org:service:ContentDirectory:1", "http://192.0.2.11:8200/rootDesc.xml", "Linux/5.10 UPnP/1.0 MiniDLNA/1.3.0", 1800))
+	l.tick(2 * time.Second)
+	// A browser asks which services there are: a query, not a host.
+	l.mdns("192.0.2.20", dns.Message{Questions: []dns.Question{{Name: "_ipp._tcp.local", Type: dns.TypePTR}}})
+	// Other ports are not ours.
+	l.send("192.0.2.20", "192.0.2.10", 40000, 631, 64, []byte("x"))
+
+	s := l.a.Summary()
+	if s.Hosts != 3 || s.Services != 3 || s.Devices != 1 || s.MDNS != 3 || s.SSDP != 2 || s.LLMNR != 0 || s.Messages != 5 || s.Duration != 5 {
+		t.Fatalf("%+v", s)
+	}
+	if !slices.Equal(s.Networks, []string{"192.0.2.0/24"}) || s.Bad+s.Warn+s.Info != 0 {
+		t.Fatalf("%+v", s)
+	}
+	hosts := l.a.Hosts()
+	if len(hosts) != 3 || hosts[0].Addr != "192.0.2.10" || hosts[2].Addr != "192.0.2.20" {
+		t.Fatalf("%+v", hosts)
+	}
+	p := hosts[0]
+	if p.Label != "office-printer" || p.Kind != "printer" || p.HInfo != "ARM Linux" || !p.Local || p.Services != 2 || p.Answers != 1 ||
+		!slices.Equal(p.Offers, []string{"_http._tcp", "_ipp._tcp"}) || !slices.Equal(p.MACs, []string{"00:00:5e:00:53:0a"}) ||
+		!slices.Equal(p.Names, []string{"office-printer.local"}) {
+		t.Fatalf("%+v", p)
+	}
+	if n := hosts[1]; n.Kind != "storage" || n.Devices != 1 || n.SSDP != 2 || !slices.Contains(n.Offers, "MediaServer") {
+		t.Fatalf("%+v", n)
+	}
+	if b := hosts[2]; b.Kind != "device" || b.Asks != 1 || b.Label != "192.0.2.20" {
+		t.Fatalf("%+v", b)
+	}
+	svcs := l.a.Services()
+	if len(svcs) != 3 || svcs[0].Type != "_http._tcp" || svcs[1].Type != "_ipp._tcp" || svcs[2].Type != "_smb._tcp" {
+		t.Fatalf("%+v", svcs)
+	}
+	ipp := svcs[1]
+	if ipp.Instance != "Office Printer" || ipp.Port != 631 || ipp.Target != "office-printer.local" || ipp.HostLabel != "office-printer" ||
+		ipp.Announcements != 1 || !slices.Equal(ipp.Text, []string{"txtvers=1"}) || ipp.Gone || ipp.Domain != "local" {
+		t.Fatalf("%+v", ipp)
+	}
+	devs := l.a.Devices()
+	if len(devs) != 1 {
+		t.Fatal(devs)
+	}
+	d := devs[0]
+	if d.UUID != nasUSN[5:] || d.Type != "MediaServer" || !slices.Equal(d.Services, []string{"ContentDirectory"}) || d.Notifies != 2 ||
+		d.MaxAge != 1800 || d.HostLabel != "storage" || len(d.Products) != 3 || d.Location == "" {
+		t.Fatalf("%+v", d)
+	}
+	act := l.a.Activity()
+	if act.Step != 1 || len(act.MDNS) != 6 || act.MDNS[0] != 1 || act.MDNS[3] != 1 || act.SSDP[3] != 2 || act.MDNS[5] != 1 {
+		t.Fatalf("%+v", act)
+	}
+	if len(l.a.Lookups()) != 0 {
+		t.Fatal("service browsing is not a name lookup")
+	}
+	// A goodbye withdraws the service.
+	bye := dns.Message{Flags: dns.FlagResponse, Answers: []dns.Record{{Name: "_smb._tcp.local", Type: dns.TypePTR, TTL: 0, Target: "storage._smb._tcp.local"}}}
+	l.mdns("192.0.2.11", bye)
+	if s := l.a.Services()[2]; !s.Gone {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestEmpty(t *testing.T) {
+	a := New(DefaultOptions())
+	s := a.Summary()
+	if s.Hosts != 0 || s.Networks == nil || s.Duration != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if act := a.Activity(); act.MDNS == nil || len(act.MDNS) != 0 {
+		t.Fatalf("%+v", act)
+	}
+	if len(a.Findings()) != 0 || a.Hosts() == nil || a.Services() == nil || a.Devices() == nil || a.Lookups() == nil {
+		t.Fatal("empty lists")
+	}
+	if _, ok := a.Host(a4("192.0.2.1")); ok {
+		t.Fatal("unknown host found")
+	}
+	if _, ok := Protocol(packet.Packet{SrcPort: 53, DstPort: 53}); ok {
+		t.Fatal("dns is not ours")
+	}
+}
