@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lanternfish</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="frame">
+  <main id="page" tabindex="-1"></main>
+  <aside class="rail">
+    <a class="brand" href="#/map" aria-label="lanternfish map">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6M12 4v2"/><path d="M8 8.5c0-1.4 1.8-2.5 4-2.5s4 1.1 4 2.5V16c0 1.4-1.8 2.5-4 2.5S8 17.4 8 16z"/><path d="M10 20.5h4"/><circle class="glow" cx="12" cy="12.2" r="1.9"/></svg>
+      <span>lanternfish</span>
+    </a>
+    <label class="picker">
+      <span class="picker-head"><span>Capture</span><span id="conn" class="conn" title="connecting"></span></span>
+      <select id="capture-pick" aria-label="Capture"></select>
+    </label>
+    <nav class="nav" aria-label="Pages">
+      <a href="#/map" data-page="map">Map</a>
+      <a href="#/hosts" data-page="hosts">Hosts</a>
+      <a href="#/services" data-page="services">Services</a>
+      <a href="#/devices" data-page="devices">UPnP devices</a>
+      <a href="#/names" data-page="names">Name lookups</a>
+      <a href="#/findings" data-page="findings">Findings</a>
+      <a href="#/policy" data-page="policy">Policy</a>
+      <a href="#/captures" data-page="captures">Captures</a>
+      <a href="#/about" data-page="about">About</a>
+    </nav>
+    <dl id="facts" class="facts"></dl>
+  </aside>
+</div>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+</body>
+</html>
