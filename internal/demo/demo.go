@@ -15,6 +15,8 @@
 package demo
 
 import (
+	"context"
+	"io"
 	"math/rand/v2"
 	"net/netip"
 	"sort"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/betulaydurmuss/lanternfish/internal/dns"
 	"github.com/betulaydurmuss/lanternfish/internal/packet"
+	"github.com/betulaydurmuss/lanternfish/internal/pcap"
 	"github.com/betulaydurmuss/lanternfish/internal/ssdp"
 )
 
@@ -386,5 +389,46 @@ func (g *gen) noiseTraffic() {
 		resolver := netip.AddrPortFrom(gateway, 53)
 		g.send(at, q, resolver, 64, []byte("query "+strconv.Itoa(i)))
 		g.send(at+2*time.Millisecond, resolver, q, 64, []byte("answer "+strconv.Itoa(i)))
+	}
+}
+
+// WritePcap writes the demo capture as a classic pcap file and returns the
+// number of frames written.
+func WritePcap(w io.Writer) (int, error) {
+	pw, err := pcap.NewWriter(w, pcap.LinkEthernet)
+	if err != nil {
+		return 0, err
+	}
+	frames := Frames()
+	for _, f := range frames {
+		if err := pw.Write(Start.Add(f.At), f.Data); err != nil {
+			return 0, err
+		}
+	}
+	return len(frames), nil
+}
+
+// Replay hands the demo frames to fn in step with a host running speed
+// times faster than real time, returning after the last frame or when ctx
+// is done. It is the live source for the panel's demo mode.
+func Replay(ctx context.Context, speed float64, fn func(pcap.Packet)) {
+	if speed <= 0 {
+		speed = 1
+	}
+	begin := time.Now()
+	for _, f := range Frames() {
+		due := begin.Add(time.Duration(float64(f.At) / speed))
+		if wait := time.Until(due); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		} else if ctx.Err() != nil {
+			return
+		}
+		fn(pcap.Packet{Time: Start.Add(f.At), Data: f.Data, OrigLen: len(f.Data), Link: pcap.LinkEthernet})
 	}
 }
