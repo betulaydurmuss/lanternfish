@@ -199,3 +199,40 @@ func (p *Policy) host(f []string, line int) error {
 	p.Hosts = append(p.Hosts, h)
 	return nil
 }
+
+// Format writes a policy in the form Load reads, with a comment on top.
+func Format(w io.Writer, p *Policy, comment string) error {
+	var b strings.Builder
+	for _, l := range strings.Split(strings.TrimSpace(comment), "\n") {
+		if l != "" {
+			fmt.Fprintf(&b, "# %s\n", l)
+		}
+	}
+	if len(p.Networks) > 0 {
+		b.WriteString("\nnetwork")
+		for _, pr := range p.Networks {
+			fmt.Fprintf(&b, " %s", pr)
+		}
+		b.WriteString("\n")
+	}
+	if len(p.Hosts) > 0 {
+		b.WriteString("\n")
+	}
+	for _, h := range p.Hosts {
+		fmt.Fprintf(&b, "host %s", h.Name)
+		for _, a := range h.Addrs {
+			fmt.Fprintf(&b, " %s", a)
+		}
+		b.WriteString("\n")
+	}
+	sep := "\n"
+	if p.LLMNR != "" {
+		fmt.Fprintf(&b, "%sllmnr %s\n", sep, p.LLMNR)
+		sep = ""
+	}
+	if len(p.Deny) > 0 {
+		fmt.Fprintf(&b, "%sdeny-service %s\n", sep, strings.Join(p.Deny, " "))
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}

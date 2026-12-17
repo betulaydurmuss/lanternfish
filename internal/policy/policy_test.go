@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"reflect"
@@ -95,3 +96,31 @@ var errBoom = errors.New("boom")
 type failReader struct{}
 
 func (failReader) Read([]byte) (int, error) { return 0, errBoom }
+
+func TestFormatRoundTrip(t *testing.T) {
+	p, err := Load(strings.NewReader(example), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := Format(&b, p, "Learned from a.\nCheck it."); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(b.String(), "# Learned from a.\n# Check it.\n\nnetwork 192.0.2.0/24 2001:db8:1::/64\n\nhost storage") {
+		t.Fatalf("%s", b.String())
+	}
+	q, err := Load(&b, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range q.Hosts {
+		q.Hosts[i].Line = p.Hosts[i].Line
+	}
+	if !reflect.DeepEqual(p, q) {
+		t.Fatalf("%+v\n%+v", p, q)
+	}
+	b.Reset()
+	if err := Format(&b, &Policy{Deny: []string{"_ssh._tcp"}}, ""); err != nil || b.String() != "\ndeny-service _ssh._tcp\n" {
+		t.Fatalf("%q %v", b.String(), err)
+	}
+}
