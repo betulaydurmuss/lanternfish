@@ -1,0 +1,68 @@
+package dns
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"reflect"
+	"testing"
+)
+
+func TestRoundTrip(t *testing.T) {
+	m := Message{
+		Flags:     FlagResponse | FlagAuthoritative,
+		Questions: []Question{{Name: "_ipp._tcp.local", Type: TypePTR, Unicast: true}},
+		Answers: []Record{
+			{Name: "_ipp._tcp.local", Type: TypePTR, TTL: 4500, Target: "Office Printer._ipp._tcp.local"},
+			{Name: "Office Printer._ipp._tcp.local", Type: TypeSRV, Flush: true, TTL: 120, Priority: 1, Weight: 2, Port: 631, Target: "office-printer.local"},
+			{Name: "Office Printer._ipp._tcp.local", Type: TypeTXT, Flush: true, TTL: 4500, Text: []string{"txtvers=1", "rp=ipp/print", ""}},
+		},
+		Authority: []Record{{Name: "office-printer.local", Type: TypeHINFO, TTL: 120, Text: []string{"ARM", "Linux"}}},
+		Additional: []Record{
+			{Name: "office-printer.local", Type: TypeA, Flush: true, TTL: 120, Addr: netip.MustParseAddr("192.0.2.10")},
+			{Name: "office-printer.local", Type: TypeAAAA, Flush: true, TTL: 120, Addr: netip.MustParseAddr("2001:db8:1::10")},
+			{Name: "office-printer.local", Type: TypeNSEC, TTL: 120, Data: []byte{0xc0, 0x0c, 0, 4, 0x40, 0, 0, 8}},
+			{Name: "alias.local", Type: TypeCNAME, TTL: 10, Target: "office-printer.local"},
+		},
+	}
+	got, err := Parse(m.Marshal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, m) {
+		t.Fatalf("got  %+v\nwant %+v", got, m)
+	}
+	if !got.Response() || !got.Conflict() || got.Truncated() || got.Tentative() || got.Opcode() != 0 || got.Rcode() != 0 {
+		t.Fatalf("flags %#x", got.Flags)
+	}
+	if n := len(got.Records()); n != 8 {
+		t.Fatal(n)
+	}
+	q := Message{ID: 7, Flags: 0x0300 | 0x0003 | 2<<11}
+	if q.Response() || !q.Truncated() || !q.Tentative() || q.Rcode() != 3 || q.Opcode() != 2 {
+		t.Fatal("query flags")
+	}
+}
+
+// header writes a message header with the given counts.
+func header(counts ...uint16) []byte {
+	b := make([]byte, 12)
+	for i, c := range counts {
+		binary.BigEndian.PutUint16(b[4+2*i:], c)
+	}
+	return b
+}
+
+func TestCompression(t *testing.T) {
+	b := header(1, 1)
+	b = append(b, 7, 'p', 'r', 'i', 'n', 't', 'e', 'r', 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 1, 0, 1)
+	// The answer's name points at the question's; its PTR data points into
+	// the middle of it, at "local".
+	b = append(b, 0xc0, 12, 0, 12, 0, 1, 0, 0, 0, 60, 0, 6, 3, 'w', 'e', 'b', 0xc0, 20)
+	m, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Questions[0].Name != "printer.local" || m.Answers[0].Name != "printer.local" || m.Answers[0].Target != "web.local" {
+		t.Fatalf("%+v", m)
+	}
+}
