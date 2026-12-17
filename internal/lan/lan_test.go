@@ -378,3 +378,33 @@ func TestReflection(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestDeviceFindings(t *testing.T) {
+	l := newLab(t, "")
+	old := "Linux/3.4 UPnP/1.0 Portable SDK for UPnP devices/1.6.6"
+	l.ssdp("192.0.2.22", "239.255.255.250", 1900, 1900, ssdp.NewNotify("urn:schemas-upnp-org:device:DigitalSecurityCamera:1", "uuid:cam::urn:schemas-upnp-org:device:DigitalSecurityCamera:1", "http://192.0.2.22:49152/desc.xml", old, 300))
+	l.ssdp("192.0.2.40", "239.255.255.250", 1900, 1900, ssdp.NewNotify("urn:schemas-upnp-org:device:MediaRenderer:1", "uuid:spk::urn:schemas-upnp-org:device:MediaRenderer:1", "http://198.51.100.7:8080/d.xml", "OS/1 UPnP/1.1 Speaker/2.0", 1800))
+	// No USN: keyed by the sender.
+	l.ssdp("192.0.2.41", "239.255.255.250", 1900, 1900, ssdp.Message{Kind: ssdp.Notify, Headers: map[string]string{"NT": "upnp:rootdevice", "NTS": "ssdp:alive"}})
+	l.tick(time.Minute)
+	l.ssdp("192.0.2.40", "239.255.255.250", 1900, 1900, ssdp.NewBye("urn:schemas-upnp-org:device:MediaRenderer:1", "uuid:spk::urn:schemas-upnp-org:device:MediaRenderer:1"))
+
+	fs := l.a.Findings()
+	o := find(t, fs, "upnp-old-stack", "cam")
+	if o.Label != "DigitalSecurityCamera on 192.0.2.22" || !strings.HasPrefix(o.Detail, "Portable SDK for UPnP devices 1.6.6: libupnp before 1.6.18") ||
+		!strings.HasSuffix(o.Detail, "; fixed in 1.6.18") || !slices.Equal(o.Hosts, []string{"192.0.2.22"}) {
+		t.Fatalf("%+v", o)
+	}
+	e := find(t, fs, "location-elsewhere", "spk")
+	if e.Detail != "sent from 192.0.2.40, described at http://198.51.100.7:8080/d.xml" || !slices.Equal(e.Hosts, []string{"192.0.2.40", "198.51.100.7"}) {
+		t.Fatalf("%+v", e)
+	}
+	devs := l.a.Devices()
+	if len(devs) != 3 || devs[0].Type != "DigitalSecurityCamera" || devs[0].Level != Bad || !devs[1].Gone || devs[1].Notifies != 2 || devs[2].UUID != "at 192.0.2.41" || devs[2].Type != "" {
+		t.Fatalf("%+v", devs)
+	}
+	hosts := l.a.Hosts()
+	if hosts[0].Kind != "camera" || hosts[0].Level != Bad || hosts[1].Kind != "media" || hosts[1].Level != Warn {
+		t.Fatalf("%+v", hosts)
+	}
+}
